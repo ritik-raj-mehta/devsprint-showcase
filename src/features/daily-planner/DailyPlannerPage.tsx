@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
@@ -33,12 +33,6 @@ import {
   useStudySessions,
   useTasks,
 } from '@/hooks/useAppData';
-import {
-  EMPTY_HABIT,
-  HabitDailyCard,
-  HabitFormModal,
-  HabitNoteModal,
-} from '@/features/habits/HabitDailyCard';
 import { PostponeTaskModal } from '@/components/shared/PostponeTaskModal';
 import { TaskTimerModal } from '@/components/shared/TaskTimerModal';
 import { habitRepository, routineRepository, taskRepository } from '@/repositories';
@@ -111,7 +105,6 @@ const PRIORITY_BADGE: Record<TaskPriority, 'default' | 'accent' | 'warning' | 'd
 
 export function DailyPlannerPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
   const settings = useSettings();
   const tasks = useTasks();
   const roadmapDays = useRoadmapDays();
@@ -143,13 +136,6 @@ export function DailyPlannerPage() {
   const [rescheduleTargetDate, setRescheduleTargetDate] = useState(addDaysToDateStr(selectedDate, 1));
   const [moveAllOpen, setMoveAllOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-  const [habitModalOpen, setHabitModalOpen] = useState(false);
-  const [habitDraft, setHabitDraft] = useState<HabitRecord>(() => EMPTY_HABIT(today));
-  const [habitNoteModal, setHabitNoteModal] = useState<{
-    habit: HabitRecord;
-    date: string;
-    text: string;
-  } | null>(null);
 
   const habitLogMap = useMemo(() => {
     const m = new Map<string, HabitLog>();
@@ -204,45 +190,6 @@ export function DailyPlannerPage() {
 
     const nextCount = Math.max(0, curCount + (delta ?? 1));
     await habitRepository.upsertLog({ habit, date: selectedDate, count: nextCount });
-  };
-
-  const toggleHabitSubStep = async (habit: HabitRecord, stepId: string) => {
-    const existing = habitLogMap.get(`${habit.id}::${selectedDate}`);
-    const currentSteps = existing?.completedStepIds ?? [];
-    const exists = currentSteps.includes(stepId);
-    const nextSteps = exists
-      ? currentSteps.filter((id) => id !== stepId)
-      : [...currentSteps, stepId];
-    const allDone = habit.subSteps.length > 0 && nextSteps.length >= habit.subSteps.length;
-    await habitRepository.upsertLog({
-      habit,
-      date: selectedDate,
-      count: allDone ? Math.max(1, existing?.count ?? 0) : existing?.count ?? 0,
-      completedStepIds: nextSteps,
-    });
-  };
-
-  const handleSaveHabit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!habitDraft.title.trim()) return;
-    const now = new Date().toISOString();
-    const record: HabitRecord = {
-      ...habitDraft,
-      id: habitDraft.id || createId('habit'),
-      title: habitDraft.title.trim(),
-      daysOfWeek:
-        habitDraft.frequency === 'daily'
-          ? [0, 1, 2, 3, 4, 5, 6]
-          : habitDraft.daysOfWeek.length > 0
-            ? habitDraft.daysOfWeek
-            : [1, 2, 3, 4, 5],
-      targetPerDay: Math.max(1, habitDraft.targetPerDay),
-      createdAt: habitDraft.createdAt || now,
-      updatedAt: now,
-    };
-    await habitRepository.saveHabit(record);
-    setHabitModalOpen(false);
-    addToast({ title: 'Habit saved', variant: 'success' });
   };
 
   const dayMeta = useMemo(
@@ -733,98 +680,6 @@ export function DailyPlannerPage() {
             </div>
           )}
 
-          {/* Daily Habits (synced live with Daily Habits page; kept separate from study hours) */}
-          <div className="space-y-3 pt-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-text-primary">
-                  Daily Habits ({completedHabitsCount}/{scheduledHabits.length})
-                </h2>
-                {scheduledHabits.length > 0 && (
-                  <Badge variant={habitsCompletionPct === 100 ? 'success' : 'accent'}>
-                    {habitsCompletionPct}%
-                  </Badge>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setHabitDraft(EMPTY_HABIT(selectedDate));
-                    setHabitModalOpen(true);
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Add Habit</span>
-                </Button>
-                <Link
-                  to="/habits"
-                  className="text-xs font-medium text-accent hover:underline"
-                >
-                  Open Habits
-                </Link>
-              </div>
-            </div>
-
-            {scheduledHabits.length > 0 && (
-              <ProgressBar
-                value={habitsCompletionPct}
-                colorClass={habitsCompletionPct === 100 ? 'bg-emerald-500' : 'bg-accent'}
-              />
-            )}
-
-            {scheduledHabits.length === 0 ? (
-              <EmptyState
-                icon={<Check className="h-5 w-5" />}
-                title="No habits scheduled for this day"
-                description="Add a daily habit here or manage schedules on the Daily Habits page."
-                action={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setHabitDraft(EMPTY_HABIT(selectedDate));
-                      setHabitModalOpen(true);
-                    }}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add Daily Habit
-                  </Button>
-                }
-              />
-            ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {scheduledHabits.map((habit) => (
-                  <HabitDailyCard
-                    key={habit.id}
-                    habit={habit}
-                    log={habitLogMap.get(`${habit.id}::${selectedDate}`)}
-                    stats={habitStatsMap.get(habit.id)}
-                    onToggleOrIncrement={(delta) => void toggleOrIncrementHabit(habit, delta)}
-                    onToggleSubStep={(stepId) => void toggleHabitSubStep(habit, stepId)}
-                    onStartGuidedTimer={() =>
-                      navigate(`/habits?date=${selectedDate}&startHabit=${habit.id}`)
-                    }
-                    onOpenNote={() =>
-                      setHabitNoteModal({
-                        habit,
-                        date: selectedDate,
-                        text: habitLogMap.get(`${habit.id}::${selectedDate}`)?.notes ?? '',
-                      })
-                    }
-                    onEdit={() => {
-                      setHabitDraft({ ...habit });
-                      setHabitModalOpen(true);
-                    }}
-                    onArchive={() => void habitRepository.saveHabit({ ...habit, archived: true })}
-                    onDelete={() => void habitRepository.deleteHabit(habit.id)}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-
           {/* Grace Period Banner (12:00 AM – 5:59 AM before yesterday flips to backlog) */}
           {selectedDate === today && yesterdayGraceTasks.length > 0 && (
             <Card className="border-amber-500/30 bg-amber-500/5">
@@ -991,6 +846,106 @@ export function DailyPlannerPage() {
                 Note: Gym, office, meals, and sleep are tracked strictly as daily routine blocks and
                 never inflate study-hour or academic roadmap completion metrics.
               </p>
+            </CardContent>
+          </Card>
+
+          {/* Compact Daily Habits Checklist (same clean tick-list style as Timetable) */}
+          <Card>
+            <CardHeader>
+              <CardTitle>
+                Daily Habits ({completedHabitsCount}/{scheduledHabits.length})
+              </CardTitle>
+              <div className="flex items-center gap-2">
+                {scheduledHabits.length > 0 && (
+                  <Badge variant={habitsCompletionPct === 100 ? 'success' : 'outline'}>
+                    {habitsCompletionPct}%
+                  </Badge>
+                )}
+                <Link to="/habits" className="text-xs font-medium text-accent hover:underline">
+                  Manage
+                </Link>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {scheduledHabits.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border bg-bg p-3 text-center text-xs text-text-muted">
+                  No habits scheduled for this day. Manage them on Daily Habits.
+                </p>
+              ) : (
+                scheduledHabits.map((habit) => {
+                  const log = habitLogMap.get(`${habit.id}::${selectedDate}`);
+                  const count = log?.count ?? 0;
+                  const done = log?.completed ?? false;
+                  const streak = habitStatsMap.get(habit.id)?.currentStreak ?? 0;
+                  const metaParts = [
+                    habit.reminderTime ? formatTimeDisplay(habit.reminderTime, settings.timeFormat) : '',
+                    habit.description || '',
+                    streak > 0 ? `${streak}d streak` : '',
+                  ].filter(Boolean);
+
+                  return (
+                    <div
+                      key={habit.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-bg px-3 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {habit.targetPerDay === 1 ? (
+                          <input
+                            type="checkbox"
+                            checked={done}
+                            onChange={() => void toggleOrIncrementHabit(habit)}
+                            aria-label={`Toggle ${habit.title}`}
+                            className="h-4 w-4 rounded border-border accent-emerald-500 shrink-0"
+                          />
+                        ) : (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void toggleOrIncrementHabit(habit, -1)}
+                              aria-label={`Decrease ${habit.title}`}
+                              className="flex h-6 w-6 items-center justify-center rounded border border-border bg-bg-surface text-xs font-bold text-text-secondary hover:border-accent"
+                            >
+                              -
+                            </button>
+                            <span className="min-w-[30px] text-center text-[11px] font-semibold tabular-nums text-text-primary">
+                              {count}/{habit.targetPerDay}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void toggleOrIncrementHabit(habit, 1)}
+                              aria-label={`Increase ${habit.title}`}
+                              className={`flex h-6 w-6 items-center justify-center rounded border text-xs font-bold ${
+                                done
+                                  ? 'border-emerald-500 bg-emerald-500 text-white'
+                                  : 'border-border bg-bg-surface text-text-secondary hover:border-accent'
+                              }`}
+                            >
+                              +
+                            </button>
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p
+                            className={`font-medium truncate ${
+                              done ? 'line-through text-text-muted' : 'text-text-primary'
+                            }`}
+                          >
+                            {habit.title}
+                          </p>
+                          {metaParts.length > 0 && (
+                            <p className="text-[11px] text-text-muted truncate">
+                              {metaParts.join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="shrink-0">
+                        <Badge variant={done ? 'success' : 'outline'}>{habit.category}</Badge>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </CardContent>
           </Card>
 
@@ -1268,34 +1223,6 @@ export function DailyPlannerPage() {
         today={today}
         dateFormat={settings.dateFormat}
         onClose={() => setPostponeTask(null)}
-      />
-
-      <HabitFormModal
-        open={habitModalOpen}
-        draft={habitDraft}
-        onChange={setHabitDraft}
-        onClose={() => setHabitModalOpen(false)}
-        onSubmit={handleSaveHabit}
-      />
-
-      <HabitNoteModal
-        noteModal={habitNoteModal}
-        onChangeText={(text) =>
-          setHabitNoteModal((prev) => (prev ? { ...prev, text } : null))
-        }
-        onClose={() => setHabitNoteModal(null)}
-        onSave={async () => {
-          if (!habitNoteModal) return;
-          const existing = habitLogMap.get(`${habitNoteModal.habit.id}::${habitNoteModal.date}`);
-          await habitRepository.upsertLog({
-            habit: habitNoteModal.habit,
-            date: habitNoteModal.date,
-            count: existing?.count ?? 0,
-            notes: habitNoteModal.text,
-          });
-          setHabitNoteModal(null);
-          addToast({ title: 'Habit note saved', variant: 'success' });
-        }}
       />
     </div>
   );
