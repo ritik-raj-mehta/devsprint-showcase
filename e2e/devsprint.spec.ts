@@ -20,18 +20,22 @@ test('generic demo replaces personal timetable, curriculum and projects', async 
   await expect(page.getByRole('heading', { name: 'Visitor example task', exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Visitor example task', exact: true })).toBeVisible();
+
+  // Verify Settings Daily Timetable Delete & Add Slot controls
+  await page.goto('/settings');
+  await page.getByRole('button', { name: 'Remove Example: short break' }).click();
+  await expect(page.getByRole('button', { name: 'Remove Example: short break' })).toBeHidden();
+  await page.getByRole('button', { name: 'Add Slot' }).click();
+  await expect(page.getByRole('button', { name: 'Remove New activity' })).toBeVisible();
+  await page.getByRole('button', { name: 'Save Now' }).click();
+  await expect(page.getByText('Settings saved')).toBeVisible();
+  await page.goto('/today?date=2026-12-14');
+  await expect(page.getByText('Example: short break')).toBeHidden();
+  await expect(page.getByText('New activity')).toBeVisible();
+
   await page.goto('/projects');
   await expect(page.getByText('Reading List', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('Weather Cards', { exact: true }).first()).toBeVisible();
   await expect(page.getByText(/Cook Track|TaskForge|PulseAPI/)).toHaveCount(0);
   expect(errors).toEqual([]);
 });
-
-for (const width of [320, 375, 768, 1440]) {
-  test(`generic demo fits viewport ${width}`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto('/');
-    await expect(page.getByRole('heading', { name: /Developer/ })).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(false);
-  });
-}

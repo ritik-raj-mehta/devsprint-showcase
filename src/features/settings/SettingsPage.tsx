@@ -9,10 +9,12 @@ import {
   Eye,
   EyeOff,
   HardDrive,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
+  Trash2,
   Unplug,
   Upload,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import {
   ACCENT_OPTIONS,
   DEFAULT_WEEKDAY_SCHEDULE,
   DEFAULT_WEEKEND_SCHEDULE,
+  STUDY_CATEGORIES,
 } from '@/constants';
 import { getStorageEstimate, requestPersistentStorage } from '@/database/db';
 import {
@@ -44,10 +47,14 @@ import { useTimerStore } from '@/stores/timerStore';
 import type {
   AccentColor,
   DateFormatOption,
+  RoutineBlockType,
+  ScheduleSlotTemplate,
+  StudyCategory,
   ThemeMode,
   TimeFormatOption,
   UserSettings,
 } from '@/types';
+import { createId } from '@/utils/cn';
 import { formatDateDisplay } from '@/utils/date';
 import {
   exportDsaProblemsCsv,
@@ -195,6 +202,61 @@ export function SettingsPage() {
     const mb = bytes / (1024 * 1024);
     return mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(2)} MB`;
   };
+
+  const activeScheduleKey = scheduleTab === 'weekday' ? 'weekdaySchedule' : 'weekendSchedule';
+  const activeSchedule = draft[activeScheduleKey];
+  const hasUnsavedScheduleChanges =
+    JSON.stringify(draft.weekdaySchedule) !== JSON.stringify(settings.weekdaySchedule) ||
+    JSON.stringify(draft.weekendSchedule) !== JSON.stringify(settings.weekendSchedule);
+
+  const handleUpdateScheduleSlot = (idx: number, patch: Partial<ScheduleSlotTemplate>) => {
+    setDraft((prev) => {
+      const next = [...prev[activeScheduleKey]];
+      next[idx] = { ...next[idx], ...patch };
+      return { ...prev, [activeScheduleKey]: next };
+    });
+  };
+
+  const handleAddScheduleSlot = () => {
+    const prefix = scheduleTab === 'weekday' ? 'wd' : 'we';
+    const lastEnd = activeSchedule[activeSchedule.length - 1]?.endTime ?? '20:00';
+    const [hStr, mStr] = lastEnd.split(':');
+    const startTotal = (Number(hStr) || 0) * 60 + (Number(mStr) || 0);
+    const endTotal = (startTotal + 30) % 1440;
+    const fmt = (total: number) =>
+      `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+    const newSlot: ScheduleSlotTemplate = {
+      id: createId(prefix),
+      startTime: lastEnd,
+      endTime: fmt(endTotal),
+      title: 'New activity',
+      type: 'routine',
+      durationMinutes: 30,
+    };
+    setDraft((prev) => ({
+      ...prev,
+      [activeScheduleKey]: [...prev[activeScheduleKey], newSlot],
+    }));
+    addToast({
+      title: 'Added slot to draft',
+      description: 'Edit its details and click Save Configuration to apply.',
+    });
+  };
+
+  const handleDeleteScheduleSlot = (slot: ScheduleSlotTemplate) => {
+    setDraft((prev) => ({
+      ...prev,
+      [activeScheduleKey]: prev[activeScheduleKey].filter((item) => item.id !== slot.id),
+    }));
+    addToast({
+      title: `Removed "${slot.title || 'slot'}" from draft`,
+      description: 'Click Save Configuration to apply.',
+    });
+  };
+
+  const activeTimetableStudyMins = activeSchedule
+    .filter((s) => s.type === 'study')
+    .reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0);
 
   return (
     <div className="space-y-6">
@@ -549,9 +611,9 @@ export function SettingsPage() {
             {/* Editable Daily Timetable */}
             <div className="space-y-3 pt-3 border-t border-border">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <p className="text-xs font-semibold text-text-primary">
-                    Daily Timetable (Weekdays 7:30 AM · Weekends 10:00 AM)
+                    Daily Timetable ({activeTimetableStudyMins}m Study in {scheduleTab === 'weekday' ? 'Mon–Fri' : 'Sat–Sun'})
                   </p>
                   <div className="flex gap-1">
                     <Button
@@ -572,103 +634,166 @@ export function SettingsPage() {
                     </Button>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setDraft({
-                      ...draft,
-                      weekdaySchedule: DEFAULT_WEEKDAY_SCHEDULE,
-                      weekendSchedule: DEFAULT_WEEKEND_SCHEDULE,
-                      gymSchedule: {
-                        ...draft.gymSchedule,
-                        startTime: '07:45',
-                        endTime: '08:45',
-                      },
-                    });
-                    addToast({
-                      title: 'Reset draft timetable to defaults',
-                      description: 'Weekdays 7:30 AM, Weekends 10:00 AM. Click Save Configuration to apply.',
-                    });
-                  }}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Reset Default Timetable</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleAddScheduleSlot}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Slot</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setDraft({
+                        ...draft,
+                        weekdaySchedule: DEFAULT_WEEKDAY_SCHEDULE,
+                        weekendSchedule: DEFAULT_WEEKEND_SCHEDULE,
+                        gymSchedule: {
+                          ...draft.gymSchedule,
+                          startTime: '07:45',
+                          endTime: '08:45',
+                        },
+                      });
+                      addToast({
+                        title: 'Reset draft timetable to defaults',
+                        description: 'Weekdays 7:30 AM, Weekends 10:00 AM. Click Save Configuration to apply.',
+                      });
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset Default Timetable</span>
+                  </Button>
+                </div>
               </div>
 
+              {hasUnsavedScheduleChanges && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  <span>Unsaved timetable changes. Click Save Configuration to apply them.</span>
+                  <Button type="submit" size="sm">
+                    <Save className="h-3.5 w-3.5" />
+                    <span>Save Now</span>
+                  </Button>
+                </div>
+              )}
+
               <div className="space-y-2">
-                {(scheduleTab === 'weekday' ? draft.weekdaySchedule : draft.weekendSchedule).map(
-                  (slot, idx) => (
+                {activeSchedule.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-border bg-bg p-4 text-center text-xs text-text-muted">
+                    No timetable slots in this schedule. Click <strong>Add Slot</strong> to add one.
+                  </div>
+                ) : (
+                  activeSchedule.map((slot, idx) => (
                     <div
                       key={slot.id}
-                      className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-bg p-2.5 sm:grid-cols-12 sm:items-center"
+                      className="space-y-2 rounded-lg border border-border bg-bg p-2.5"
                     >
-                      <div className="sm:col-span-4">
-                        <Input
-                          value={slot.title}
-                          onChange={(e) => {
-                            const key =
-                              scheduleTab === 'weekday' ? 'weekdaySchedule' : 'weekendSchedule';
-                            const next = [...draft[key]];
-                            next[idx] = { ...next[idx], title: e.target.value };
-                            setDraft({ ...draft, [key]: next });
-                          }}
-                          aria-label={`Title for ${slot.id}`}
-                        />
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-center">
+                        <div className="sm:col-span-6">
+                          <Input
+                            value={slot.title}
+                            onChange={(e) =>
+                              handleUpdateScheduleSlot(idx, { title: e.target.value })
+                            }
+                            placeholder="Activity title"
+                            aria-label={`Title for ${slot.id}`}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 sm:col-span-6">
+                          <Input
+                            type="time"
+                            value={slot.startTime}
+                            onChange={(e) =>
+                              handleUpdateScheduleSlot(idx, { startTime: e.target.value })
+                            }
+                            aria-label={`Start time for ${slot.title}`}
+                          />
+                          <Input
+                            type="time"
+                            value={slot.endTime}
+                            onChange={(e) =>
+                              handleUpdateScheduleSlot(idx, { endTime: e.target.value })
+                            }
+                            aria-label={`End time for ${slot.title}`}
+                          />
+                        </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 sm:col-span-4">
-                        <Input
-                          type="time"
-                          value={slot.startTime}
-                          onChange={(e) => {
-                            const key =
-                              scheduleTab === 'weekday' ? 'weekdaySchedule' : 'weekendSchedule';
-                            const next = [...draft[key]];
-                            next[idx] = { ...next[idx], startTime: e.target.value };
-                            setDraft({ ...draft, [key]: next });
-                          }}
-                          aria-label={`Start time for ${slot.title}`}
-                        />
-                        <Input
-                          type="time"
-                          value={slot.endTime}
-                          onChange={(e) => {
-                            const key =
-                              scheduleTab === 'weekday' ? 'weekdaySchedule' : 'weekendSchedule';
-                            const next = [...draft[key]];
-                            next[idx] = { ...next[idx], endTime: e.target.value };
-                            setDraft({ ...draft, [key]: next });
-                          }}
-                          aria-label={`End time for ${slot.title}`}
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <Input
-                          type="number"
-                          min={5}
-                          value={slot.durationMinutes}
-                          onChange={(e) => {
-                            const key =
-                              scheduleTab === 'weekday' ? 'weekdaySchedule' : 'weekendSchedule';
-                            const next = [...draft[key]];
-                            next[idx] = {
-                              ...next[idx],
-                              durationMinutes: Number(e.target.value) || 15,
-                            };
-                            setDraft({ ...draft, [key]: next });
-                          }}
-                          aria-label={`Minutes for ${slot.title}`}
-                        />
-                      </div>
-                      <div className="sm:col-span-2 flex justify-end">
-                        <Badge variant={slot.type === 'study' ? 'accent' : 'outline'}>
-                          {slot.type === 'study' ? slot.category ?? 'Study' : 'Routine'}
-                        </Badge>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              type="number"
+                              min={5}
+                              max={1440}
+                              value={slot.durationMinutes}
+                              onChange={(e) =>
+                                handleUpdateScheduleSlot(idx, {
+                                  durationMinutes: Number(e.target.value) || 5,
+                                })
+                              }
+                              className="w-20"
+                              aria-label={`Minutes for ${slot.title}`}
+                            />
+                            <span className="text-xs text-text-muted">min</span>
+                          </div>
+                          <Select
+                            value={slot.type}
+                            onChange={(e) => {
+                              const nextType = e.target.value as RoutineBlockType;
+                              handleUpdateScheduleSlot(idx, {
+                                type: nextType,
+                                category: nextType === 'study' ? slot.category ?? 'DSA' : undefined,
+                              });
+                            }}
+                            className="w-28"
+                            aria-label={`Type for ${slot.title}`}
+                          >
+                            <option value="routine">Routine</option>
+                            <option value="study">Study</option>
+                          </Select>
+                          {slot.type === 'study' && (
+                            <Select
+                              value={slot.category ?? 'DSA'}
+                              onChange={(e) =>
+                                handleUpdateScheduleSlot(idx, {
+                                  category: e.target.value as StudyCategory,
+                                })
+                              }
+                              className="w-36"
+                              aria-label={`Category for ${slot.title}`}
+                            >
+                              {STUDY_CATEGORIES.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </Select>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <Badge variant={slot.type === 'study' ? 'accent' : 'outline'}>
+                            {slot.type === 'study' ? slot.category ?? 'Study' : 'Routine'}
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => handleDeleteScheduleSlot(slot)}
+                            title={`Remove ${slot.title}`}
+                            aria-label={`Remove ${slot.title}`}
+                          >
+                            <Trash2 className="h-4 w-4 text-red-500" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
-                  )
+                  ))
                 )}
               </div>
             </div>

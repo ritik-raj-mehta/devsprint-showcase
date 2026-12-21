@@ -182,6 +182,14 @@ export function DailyPlannerPage() {
     });
   }, [selectedDate, settings]);
 
+  const timetableStudyMinutes = useMemo(
+    () =>
+      scheduleSlots
+        .filter((slot) => slot.type === 'study')
+        .reduce((sum, slot) => sum + (Number(slot.durationMinutes) || 0), 0),
+    [scheduleSlots]
+  );
+
   const routineMap = useMemo(() => {
     const m = new Map<string, boolean>();
     for (const rc of routineCompletionsRaw ?? []) {
@@ -694,12 +702,19 @@ export function DailyPlannerPage() {
           <Card>
             <CardHeader>
               <CardTitle>
-                {isWeekendDate(selectedDate) ? 'Weekend Timetable (300m Study)' : 'Weekday Timetable (180m Study)'}
+                {isWeekendDate(selectedDate)
+                  ? `Weekend Timetable (${timetableStudyMinutes}m Study)`
+                  : `Weekday Timetable (${timetableStudyMinutes}m Study)`}
               </CardTitle>
               <Badge variant="outline">{settings.timeFormat.toUpperCase()}</Badge>
             </CardHeader>
             <CardContent className="space-y-2">
-              {scheduleSlots.map((slot) => {
+              {scheduleSlots.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border bg-bg p-3 text-center text-xs text-text-muted">
+                  No timetable slots configured. Add slots in Settings &rarr; Daily Timetable.
+                </p>
+              ) : (
+                scheduleSlots.map((slot) => {
                 const isStudy = slot.type === 'study';
                 const checked = routineMap.get(slot.id) ?? false;
                 return (
@@ -757,7 +772,8 @@ export function DailyPlannerPage() {
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
               <p className="pt-1 text-[11px] text-text-muted">
                 Note: Gym, office, meals, and sleep are tracked strictly as daily routine blocks and
                 never inflate study-hour or academic roadmap completion metrics.
