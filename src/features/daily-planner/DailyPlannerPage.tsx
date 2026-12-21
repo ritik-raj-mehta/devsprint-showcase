@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
@@ -26,16 +26,31 @@ import { db } from '@/database/db';
 import { useLiveQuery } from '@/hooks/useLiveQuery';
 import {
   useBacklogCutoffDate,
+  useHabitLogs,
+  useHabits,
   useRoadmapDays,
   useSettings,
   useStudySessions,
   useTasks,
 } from '@/hooks/useAppData';
+import {
+  EMPTY_HABIT,
+  HabitDailyCard,
+  HabitFormModal,
+  HabitNoteModal,
+} from '@/features/habits/HabitDailyCard';
 import { PostponeTaskModal } from '@/components/shared/PostponeTaskModal';
 import { TaskTimerModal } from '@/components/shared/TaskTimerModal';
-import { routineRepository, taskRepository } from '@/repositories';
+import { habitRepository, routineRepository, taskRepository } from '@/repositories';
 import { useAppStore } from '@/stores/appStore';
-import type { StudyCategory, StudyTask, TaskPriority, TaskStatus } from '@/types';
+import type {
+  HabitLog,
+  HabitRecord,
+  StudyCategory,
+  StudyTask,
+  TaskPriority,
+  TaskStatus,
+} from '@/types';
 import { createId } from '@/utils/cn';
 import {
   addDaysToDateStr,
@@ -47,6 +62,7 @@ import {
   isValidISODate,
   isWeekendDate,
 } from '@/utils/date';
+import { calculateHabitStats, isHabitScheduledOnDate } from '@/utils/habits';
 import { getPlannedMinutesForDate, isTaskBacklogOverdue } from '@/utils/progress';
 import {
   Badge,
@@ -95,10 +111,13 @@ const PRIORITY_BADGE: Record<TaskPriority, 'default' | 'accent' | 'warning' | 'd
 
 export function DailyPlannerPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const settings = useSettings();
   const tasks = useTasks();
   const roadmapDays = useRoadmapDays();
   const sessions = useStudySessions();
+  const habits = useHabits();
+  const habitLogs = useHabitLogs();
   const { addToast } = useAppStore();
 
   const { today, backlogCutoffDate, isBeforeBacklogCutoff } = useBacklogCutoffDate(
@@ -124,6 +143,107 @@ export function DailyPlannerPage() {
   const [rescheduleTargetDate, setRescheduleTargetDate] = useState(addDaysToDateStr(selectedDate, 1));
   const [moveAllOpen, setMoveAllOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [habitModalOpen, setHabitModalOpen] = useState(false);
+  const [habitDraft, setHabitDraft] = useState<HabitRecord>(() => EMPTY_HABIT(today));
+  const [habitNoteModal, setHabitNoteModal] = useState<{
+    habit: HabitRecord;
+    date: string;
+    text: string;
+  } | null>(null);
+
+  const habitLogMap = useMemo(() => {
+    const m = new Map<string, HabitLog>();
+    for (const l of habitLogs) {
+      m.set(`${l.habitId}::${l.date}`, l);
+    }
+    return m;
+  }, [habitLogs]);
+
+  const scheduledHabits = useMemo(
+    () =>
+      habits
+        .filter((h) => !h.archived && isHabitScheduledOnDate(h, selectedDate))
+        .sort(
+          (a, b) =>
+            a.reminderTime.localeCompare(b.reminderTime) || a.title.localeCompare(b.title)
+        ),
+    [habits, selectedDate]
+  );
+
+  const habitStatsMap = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof calculateHabitStats>>();
+    for (const h of scheduledHabits) {
+      m.set(h.id, calculateHabitStats(h, habitLogs, today));
+    }
+    return m;
+  }, [scheduledHabits, habitLogs, today]);
+
+  const completedHabitsCount = useMemo(
+    () => scheduledHabits.filter((h) => habitLogMap.get(`${h.id}::${selectedDate}`)?.completed).length,
+    [scheduledHabits, habitLogMap, selectedDate]
+  );
+  const habitsCompletionPct =
+    scheduledHabits.length > 0
+      ? Math.round((completedHabitsCount / scheduledHabits.length) * 100)
+      : 0;
+
+  const toggleOrIncrementHabit = async (habit: HabitRecord, delta?: number) => {
+    const existing = habitLogMap.get(`${habit.id}::${selectedDate}`);
+    const curCount = existing?.count ?? 0;
+
+    if (habit.targetPerDay === 1 && delta === undefined) {
+      const nextCount = curCount >= 1 ? 0 : 1;
+      await habitRepository.upsertLog({
+        habit,
+        date: selectedDate,
+        count: nextCount,
+        completedStepIds: nextCount >= 1 ? habit.subSteps.map((s) => s.id) : [],
+      });
+      return;
+    }
+
+    const nextCount = Math.max(0, curCount + (delta ?? 1));
+    await habitRepository.upsertLog({ habit, date: selectedDate, count: nextCount });
+  };
+
+  const toggleHabitSubStep = async (habit: HabitRecord, stepId: string) => {
+    const existing = habitLogMap.get(`${habit.id}::${selectedDate}`);
+    const currentSteps = existing?.completedStepIds ?? [];
+    const exists = currentSteps.includes(stepId);
+    const nextSteps = exists
+      ? currentSteps.filter((id) => id !== stepId)
+      : [...currentSteps, stepId];
+    const allDone = habit.subSteps.length > 0 && nextSteps.length >= habit.subSteps.length;
+    await habitRepository.upsertLog({
+      habit,
+      date: selectedDate,
+      count: allDone ? Math.max(1, existing?.count ?? 0) : existing?.count ?? 0,
+      completedStepIds: nextSteps,
+    });
+  };
+
+  const handleSaveHabit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!habitDraft.title.trim()) return;
+    const now = new Date().toISOString();
+    const record: HabitRecord = {
+      ...habitDraft,
+      id: habitDraft.id || createId('habit'),
+      title: habitDraft.title.trim(),
+      daysOfWeek:
+        habitDraft.frequency === 'daily'
+          ? [0, 1, 2, 3, 4, 5, 6]
+          : habitDraft.daysOfWeek.length > 0
+            ? habitDraft.daysOfWeek
+            : [1, 2, 3, 4, 5],
+      targetPerDay: Math.max(1, habitDraft.targetPerDay),
+      createdAt: habitDraft.createdAt || now,
+      updatedAt: now,
+    };
+    await habitRepository.saveHabit(record);
+    setHabitModalOpen(false);
+    addToast({ title: 'Habit saved', variant: 'success' });
+  };
 
   const dayMeta = useMemo(
     () => roadmapDays.find((d) => d.date === selectedDate),
@@ -361,7 +481,7 @@ export function DailyPlannerPage() {
       {/* Date Navigation Bar */}
       <Card className="p-3 sm:p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               size="icon"
@@ -390,6 +510,7 @@ export function DailyPlannerPage() {
             >
               <ChevronRight className="h-4 w-4" />
             </Button>
+            {selectedDate === today && <Badge variant="success">Present</Badge>}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -611,6 +732,98 @@ export function DailyPlannerPage() {
               })}
             </div>
           )}
+
+          {/* Daily Habits (synced live with Daily Habits page; kept separate from study hours) */}
+          <div className="space-y-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-text-primary">
+                  Daily Habits ({completedHabitsCount}/{scheduledHabits.length})
+                </h2>
+                {scheduledHabits.length > 0 && (
+                  <Badge variant={habitsCompletionPct === 100 ? 'success' : 'accent'}>
+                    {habitsCompletionPct}%
+                  </Badge>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setHabitDraft(EMPTY_HABIT(selectedDate));
+                    setHabitModalOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Habit</span>
+                </Button>
+                <Link
+                  to="/habits"
+                  className="text-xs font-medium text-accent hover:underline"
+                >
+                  Open Habits
+                </Link>
+              </div>
+            </div>
+
+            {scheduledHabits.length > 0 && (
+              <ProgressBar
+                value={habitsCompletionPct}
+                colorClass={habitsCompletionPct === 100 ? 'bg-emerald-500' : 'bg-accent'}
+              />
+            )}
+
+            {scheduledHabits.length === 0 ? (
+              <EmptyState
+                icon={<Check className="h-5 w-5" />}
+                title="No habits scheduled for this day"
+                description="Add a daily habit here or manage schedules on the Daily Habits page."
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setHabitDraft(EMPTY_HABIT(selectedDate));
+                      setHabitModalOpen(true);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Daily Habit
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {scheduledHabits.map((habit) => (
+                  <HabitDailyCard
+                    key={habit.id}
+                    habit={habit}
+                    log={habitLogMap.get(`${habit.id}::${selectedDate}`)}
+                    stats={habitStatsMap.get(habit.id)}
+                    onToggleOrIncrement={(delta) => void toggleOrIncrementHabit(habit, delta)}
+                    onToggleSubStep={(stepId) => void toggleHabitSubStep(habit, stepId)}
+                    onStartGuidedTimer={() =>
+                      navigate(`/habits?date=${selectedDate}&startHabit=${habit.id}`)
+                    }
+                    onOpenNote={() =>
+                      setHabitNoteModal({
+                        habit,
+                        date: selectedDate,
+                        text: habitLogMap.get(`${habit.id}::${selectedDate}`)?.notes ?? '',
+                      })
+                    }
+                    onEdit={() => {
+                      setHabitDraft({ ...habit });
+                      setHabitModalOpen(true);
+                    }}
+                    onArchive={() => void habitRepository.saveHabit({ ...habit, archived: true })}
+                    onDelete={() => void habitRepository.deleteHabit(habit.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Grace Period Banner (12:00 AM – 5:59 AM before yesterday flips to backlog) */}
           {selectedDate === today && yesterdayGraceTasks.length > 0 && (
@@ -1055,6 +1268,34 @@ export function DailyPlannerPage() {
         today={today}
         dateFormat={settings.dateFormat}
         onClose={() => setPostponeTask(null)}
+      />
+
+      <HabitFormModal
+        open={habitModalOpen}
+        draft={habitDraft}
+        onChange={setHabitDraft}
+        onClose={() => setHabitModalOpen(false)}
+        onSubmit={handleSaveHabit}
+      />
+
+      <HabitNoteModal
+        noteModal={habitNoteModal}
+        onChangeText={(text) =>
+          setHabitNoteModal((prev) => (prev ? { ...prev, text } : null))
+        }
+        onClose={() => setHabitNoteModal(null)}
+        onSave={async () => {
+          if (!habitNoteModal) return;
+          const existing = habitLogMap.get(`${habitNoteModal.habit.id}::${habitNoteModal.date}`);
+          await habitRepository.upsertLog({
+            habit: habitNoteModal.habit,
+            date: habitNoteModal.date,
+            count: existing?.count ?? 0,
+            notes: habitNoteModal.text,
+          });
+          setHabitNoteModal(null);
+          addToast({ title: 'Habit note saved', variant: 'success' });
+        }}
       />
     </div>
   );

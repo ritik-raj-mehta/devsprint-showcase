@@ -21,6 +21,13 @@ test('generic demo replaces personal timetable, curriculum and projects', async 
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Visitor example task', exact: true })).toBeVisible();
 
+  // Verify Daily Planner Present badge and Daily Habits sync
+  await page.goto('/today');
+  await expect(page.getByText('Present', { exact: true })).toBeVisible();
+  await expect(page.getByText('Example: daily learning check-in', { exact: true })).toBeVisible();
+  await page.goto('/today?date=2026-12-14');
+  await expect(page.getByText('Present', { exact: true })).toBeHidden();
+
   // Verify Settings Daily Timetable Delete & Add Slot controls
   await page.goto('/settings');
   await page.getByRole('button', { name: 'Remove Example: short break' }).click();
