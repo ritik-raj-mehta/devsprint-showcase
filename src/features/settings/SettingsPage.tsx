@@ -302,7 +302,7 @@ export function SettingsPage() {
                 </label>
                 <Input
                   type="number"
-                  min={14}
+                  min={1}
                   max={365}
                   value={draft.totalDays}
                   onChange={(e) =>
