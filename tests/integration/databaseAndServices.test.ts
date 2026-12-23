@@ -8,7 +8,13 @@ import {
 import { createId } from '@/utils/cn';
 import { calculateHabitStats } from '@/utils/habits';
 import { backupService } from '@/services/backupService';
-import { decryptPayloadText, encryptPayloadText } from '@/services/gistSyncService';
+import {
+  clearGistConfig,
+  decryptPayloadText,
+  encryptPayloadText,
+  gistSyncService,
+  saveGistConfig,
+} from '@/services/gistSyncService';
 import { revisionService } from '@/services/revisionService';
 import { settingsService } from '@/services/settingsService';
 import {
@@ -325,6 +331,7 @@ describe('IndexedDB Persistence, Seeding & Services', () => {
       },
       completionTriggeredToken: null,
     });
+    await db.activeTimer.put(useTimerStore.getState().timer);
 
     const completed = await useTimerStore.getState().checkTargetCompletion();
     expect(completed?.durationMinutes).toBe(1);
@@ -484,6 +491,7 @@ describe('IndexedDB Persistence, Seeding & Services', () => {
         },
         completionTriggeredToken: null,
       });
+      await db.activeTimer.put(useTimerStore.getState().timer);
 
       const session = await useTimerStore.getState().checkTargetCompletion();
       // Must log 90m (never 9h24m!) and credit 2026-12-15 (when countdown actually ended at 00:30 AM Dec 16 < 6 AM)
@@ -522,6 +530,171 @@ describe('IndexedDB Persistence, Seeding & Services', () => {
       expect(day3Sessions[0].durationMinutes).toBe(88);
     } finally {
       spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('merges activeTimer by newest updatedAt so stale running snapshots never overwrite a paused timer', async () => {
+    const localPaused = {
+      id: 'active' as const,
+      status: 'paused' as const,
+      mode: 'custom' as const,
+      category: 'DSA' as const,
+      taskId: 'rm-day-001-dsa',
+      startedAtMs: null,
+      accumulatedMs: 70 * 60_000,
+      targetMs: 90 * 60_000,
+      notes: '',
+      sessionToken: 'tok-local',
+      autoCompleteTask: true,
+      updatedAt: '2026-12-21T16:30:00.000Z',
+    };
+    await db.activeTimer.put(localPaused);
+
+    const staleRunningPayload = await backupService.createBackupPayload();
+    staleRunningPayload.data.activeTimer = [
+      {
+        ...localPaused,
+        status: 'running',
+        startedAtMs: Date.parse('2026-12-21T15:20:00.000Z'),
+        accumulatedMs: 0,
+        updatedAt: '2026-12-21T15:20:00.000Z',
+      },
+    ];
+    await backupService.importBackup(staleRunningPayload, 'merge');
+    expect((await db.activeTimer.get('active'))?.status).toBe('paused');
+    expect((await db.activeTimer.get('active'))?.updatedAt).toBe('2026-12-21T16:30:00.000Z');
+
+    // Legacy snapshot without updatedAt must also not overwrite a timestamped local timer
+    const legacyRunningPayload = await backupService.createBackupPayload();
+    legacyRunningPayload.data.activeTimer = [
+      {
+        ...localPaused,
+        status: 'running',
+        startedAtMs: Date.parse('2026-12-21T15:20:00.000Z'),
+        accumulatedMs: 0,
+        updatedAt: undefined,
+      },
+    ];
+    await backupService.importBackup(legacyRunningPayload, 'merge');
+    expect((await db.activeTimer.get('active'))?.status).toBe('paused');
+
+    // Newer remote paused snapshot SHOULD overwrite an older local running timer
+    await db.activeTimer.put({
+      ...localPaused,
+      status: 'running',
+      startedAtMs: Date.parse('2026-12-21T15:20:00.000Z'),
+      accumulatedMs: 0,
+      updatedAt: '2026-12-21T15:20:00.000Z',
+    });
+    const newerPausedPayload = await backupService.createBackupPayload();
+    newerPausedPayload.data.activeTimer = [
+      {
+        ...localPaused,
+        updatedAt: '2026-12-21T17:00:00.000Z',
+      },
+    ];
+    await backupService.importBackup(newerPausedPayload, 'merge');
+    expect((await db.activeTimer.get('active'))?.status).toBe('paused');
+    expect((await db.activeTimer.get('active'))?.updatedAt).toBe('2026-12-21T17:00:00.000Z');
+  });
+
+  it('refuses to auto-complete when persisted db.activeTimer is already paused', async () => {
+    const token = createId('sess-tok');
+    const pausedInDb = {
+      id: 'active' as const,
+      status: 'paused' as const,
+      mode: 'custom' as const,
+      category: 'DSA' as const,
+      taskId: 'rm-day-001-dsa',
+      startedAtMs: null,
+      accumulatedMs: 70 * 60_000,
+      targetMs: 90 * 60_000,
+      notes: '',
+      sessionToken: token,
+      autoCompleteTask: true,
+      updatedAt: new Date().toISOString(),
+    };
+    await db.activeTimer.put(pausedInDb);
+
+    // Simulate stale in-memory store still believing timer is running past targetMs
+    useTimerStore.setState({
+      timer: {
+        ...pausedInDb,
+        status: 'running',
+        startedAtMs: Date.now() - 120 * 60_000,
+        accumulatedMs: 0,
+      },
+      completionTriggeredToken: null,
+    });
+
+    const result = await useTimerStore.getState().checkTargetCompletion();
+    expect(result).toBeNull();
+    expect(useTimerStore.getState().timer.status).toBe('paused');
+    expect(await db.studySessions.count()).toBe(0);
+    expect((await db.tasks.get('rm-day-001-dsa'))?.status).not.toBe('completed');
+  });
+
+  it('retries flushAutoPush when a previous push is still in flight instead of dropping the update', async () => {
+    let resolveFirstFetch!: (res: Response) => void;
+    let fetchCalls = 0;
+
+    const mockFetch = vi.fn(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveFirstFetch = resolve;
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: 'gist-123',
+          updated_at: new Date().toISOString(),
+          html_url: 'https://gist.github.com/gist-123',
+          files: {},
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+    saveGistConfig({
+      token: 'ghp_test_token',
+      gistId: 'gist-123',
+      passphrase: '',
+      autoPullOnLoad: true,
+      autoPushOnChange: true,
+      lastSyncedAt: null,
+    });
+
+    try {
+      const firstPush = gistSyncService.flushAutoPush();
+      // Give createBackupPayload() a moment to enter fetch()
+      await vi.waitFor(() => {
+        expect(fetchCalls).toBe(1);
+      });
+
+      const secondSynced = new Promise<void>((resolve) => {
+        void gistSyncService.flushAutoPush(resolve);
+      });
+
+      resolveFirstFetch(
+        new Response(
+          JSON.stringify({
+            id: 'gist-123',
+            updated_at: new Date().toISOString(),
+            html_url: 'https://gist.github.com/gist-123',
+            files: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      expect(await firstPush).toBe(true);
+      await secondSynced;
+      expect(fetchCalls).toBe(2);
+    } finally {
+      clearGistConfig();
       vi.unstubAllGlobals();
     }
   });

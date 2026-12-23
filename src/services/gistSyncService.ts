@@ -165,6 +165,8 @@ interface GitHubGistResponse {
 let autoPushTimer: ReturnType<typeof setTimeout> | null = null;
 let pushInFlight = false;
 let pullInFlight = false;
+let pendingPush = false;
+let pendingPushCallback: (() => void) | undefined;
 let lastAutoPullCheckMs = 0;
 
 export const gistSyncService = {
@@ -338,6 +340,12 @@ export const gistSyncService = {
       return { updated: false };
     } finally {
       pullInFlight = false;
+      if (pendingPush) {
+        const cb = pendingPushCallback;
+        pendingPush = false;
+        pendingPushCallback = undefined;
+        void this.flushAutoPush(cb);
+      }
     }
   },
 
@@ -353,12 +361,26 @@ export const gistSyncService = {
     }, 4000);
   },
 
+  flushIfPending(): void {
+    if (autoPushTimer || pendingPush) {
+      void this.flushAutoPush();
+    }
+  },
+
   async flushAutoPush(onSynced?: () => void): Promise<boolean> {
+    if (autoPushTimer) {
+      clearTimeout(autoPushTimer);
+      autoPushTimer = null;
+    }
     const cfg = loadGistConfig();
-    if (!cfg.autoPushOnChange || !cfg.token.trim() || pushInFlight || pullInFlight) {
+    if (!cfg.autoPushOnChange || !cfg.token.trim()) return false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+
+    if (pushInFlight || pullInFlight) {
+      pendingPush = true;
+      if (onSynced) pendingPushCallback = onSynced;
       return false;
     }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
 
     pushInFlight = true;
     try {
@@ -369,6 +391,12 @@ export const gistSyncService = {
       return false;
     } finally {
       pushInFlight = false;
+      if (pendingPush) {
+        const cb = pendingPushCallback;
+        pendingPush = false;
+        pendingPushCallback = undefined;
+        void this.flushAutoPush(cb);
+      }
     }
   },
 

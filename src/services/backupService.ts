@@ -226,7 +226,29 @@ export const backupService = {
         if (d.projects.length) await db.projects.bulkPut(d.projects);
         if (d.projectTasks.length) await db.projectTasks.bulkPut(d.projectTasks);
         if (d.studySessions.length) await db.studySessions.bulkPut(d.studySessions);
-        if (d.activeTimer?.length) await db.activeTimer.bulkPut(d.activeTimer);
+        if (d.activeTimer?.length) {
+          if (mode === 'replace') {
+            await db.activeTimer.bulkPut(d.activeTimer);
+          } else {
+            for (const incoming of d.activeTimer) {
+              if (!incoming?.id) continue;
+              const existing = await db.activeTimer.get(incoming.id);
+              if (!existing) {
+                await db.activeTimer.put(incoming);
+                continue;
+              }
+              const incomingMs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : NaN;
+              const existingMs = existing.updatedAt ? Date.parse(existing.updatedAt) : NaN;
+              if (
+                !Number.isNaN(existingMs) &&
+                (Number.isNaN(incomingMs) || incomingMs <= existingMs)
+              ) {
+                continue;
+              }
+              await db.activeTimer.put(incoming);
+            }
+          }
+        }
         if (d.notes.length) await db.notes.bulkPut(d.notes);
         if (d.resources.length) await db.resources.bulkPut(d.resources);
         if (d.interviewQuestions.length) await db.interviewQuestions.bulkPut(d.interviewQuestions);

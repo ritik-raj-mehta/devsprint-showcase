@@ -69,10 +69,16 @@ export function App() {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         pullAndRefreshTimer();
+      } else {
+        gistSyncService.flushIfPending();
       }
+    };
+    const onPageHide = () => {
+      gistSyncService.flushIfPending();
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', pullAndRefreshTimer);
+    window.addEventListener('pagehide', onPageHide);
 
     return () => {
       active = false;
@@ -80,6 +86,7 @@ export function App() {
       unsubscribeMutations();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', pullAndRefreshTimer);
+      window.removeEventListener('pagehide', onPageHide);
     };
   }, []);
 

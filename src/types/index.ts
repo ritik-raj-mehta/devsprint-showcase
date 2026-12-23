@@ -277,6 +277,7 @@ export interface ActiveTimerState {
   notes: string;
   sessionToken: string | null; // prevents duplicate saving
   autoCompleteTask?: boolean;
+  updatedAt?: string; // ISO timestamp for newest-wins cross-device sync merge
 }
 
 export type NoteCategory =

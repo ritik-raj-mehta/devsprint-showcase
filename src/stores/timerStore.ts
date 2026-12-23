@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { db, withMutationTrackingSuppressed } from '@/database/db';
 import { onTaskCompleted, taskRepository } from '@/repositories';
+import { gistSyncService } from '@/services/gistSyncService';
 import type { ActiveTimerState, StudyCategory, StudySession, TimerMode } from '@/types';
 import { createId } from '@/utils/cn';
 import { resolveAttributionDateForTask } from '@/utils/date';
@@ -158,7 +159,7 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
   configure: async (patch) => {
     const current = get().timer;
     if (current.status !== 'idle') return;
-    const next: ActiveTimerState = { ...current, ...patch };
+    const next: ActiveTimerState = { ...current, ...patch, updatedAt: new Date().toISOString() };
     set({ timer: next });
     await db.activeTimer.put(next);
   },
@@ -172,9 +173,11 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       startedAtMs: Date.now(),
       accumulatedMs: current.status === 'idle' ? 0 : current.accumulatedMs,
       sessionToken: current.sessionToken ?? createId('sess-tok'),
+      updatedAt: new Date().toISOString(),
     };
     set({ timer: next, completionTriggeredToken: null });
     await db.activeTimer.put(next);
+    void gistSyncService.flushAutoPush();
   },
 
   pause: async () => {
@@ -186,9 +189,11 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       status: 'paused',
       startedAtMs: null,
       accumulatedMs: elapsed,
+      updatedAt: new Date().toISOString(),
     };
     set({ timer: next });
     await db.activeTimer.put(next);
+    void gistSyncService.flushAutoPush();
   },
 
   resume: async () => {
@@ -198,9 +203,11 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       ...current,
       status: 'running',
       startedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
     };
     set({ timer: next });
     await db.activeTimer.put(next);
+    void gistSyncService.flushAutoPush();
   },
 
   reset: async () => {
@@ -212,9 +219,11 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       accumulatedMs: 0,
       sessionToken: null,
       autoCompleteTask: false,
+      updatedAt: new Date().toISOString(),
     };
     await db.activeTimer.put(next);
     set({ timer: next, completionTriggeredToken: null });
+    void gistSyncService.flushAutoPush();
   },
 
   stopAndSave: async (overrideNotes, options) => {
@@ -232,9 +241,11 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       accumulatedMs: 0,
       sessionToken: null,
       autoCompleteTask: false,
+      updatedAt: new Date().toISOString(),
     };
     set({ timer: resetTimer, completionTriggeredToken: null });
     await db.activeTimer.put(resetTimer);
+    void gistSyncService.flushAutoPush();
 
     // Do not log breaks as academic study sessions
     if (current.mode === 'short_break' || current.mode === 'long_break') {
@@ -348,6 +359,16 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
     const elapsed = computeElapsedMs(timer);
     if (elapsed < timer.targetMs) return null;
     if (timer.sessionToken && completionTriggeredToken === timer.sessionToken) return null;
+
+    // Double-check persisted IndexedDB state so a racing pause() or newer synced state cannot auto-complete
+    const persisted = await db.activeTimer.get('active');
+    if (
+      persisted &&
+      (persisted.status !== 'running' || persisted.sessionToken !== timer.sessionToken)
+    ) {
+      set({ timer: persisted, completionTriggeredToken: null });
+      return null;
+    }
 
     set({ completionTriggeredToken: timer.sessionToken });
     const linkedTask = timer.taskId ? await db.tasks.get(timer.taskId) : undefined;
