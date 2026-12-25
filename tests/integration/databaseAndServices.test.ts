@@ -18,6 +18,10 @@ import {
 import { revisionService } from '@/services/revisionService';
 import { settingsService } from '@/services/settingsService';
 import {
+  shouldAutoMoveTaskToTodayOnStart,
+  startTimerForTask,
+} from '@/services/taskTimerService';
+import {
   computeElapsedMs,
   triggerBrowserNotification,
   useTimerStore,
@@ -697,5 +701,77 @@ describe('IndexedDB Persistence, Seeding & Services', () => {
       clearGistConfig();
       vi.unstubAllGlobals();
     }
+  });
+
+  it('auto-moves overdue tasks to today when starting their timer while keeping pre-6am grace yesterday tasks', async () => {
+    // 2026-12-25 11:30 AM IST -> overdue cutoff is 2026-12-25; past task from 2026-12-18 must auto-move to 2026-12-25
+    const dec25Morning = new Date('2026-12-25T11:30:00+05:30').getTime();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(dec25Morning);
+    try {
+      const dec18Task = await db.tasks.where('scheduledDate').equals('2026-12-18').first();
+      expect(dec18Task).toBeDefined();
+      if (!dec18Task) return;
+
+      expect(
+        shouldAutoMoveTaskToTodayOnStart(dec18Task, 'Asia/Kolkata', new Date(dec25Morning))
+      ).toBe(true);
+
+      // Before 6:00 AM on Dec 25 (e.g. 1:30 AM), Dec 24 is still in grace window and must NOT move
+      const dec25LateNight = new Date('2026-12-25T01:30:00+05:30').getTime();
+      expect(
+        shouldAutoMoveTaskToTodayOnStart(
+          { status: 'pending', scheduledDate: '2026-12-24' },
+          'Asia/Kolkata',
+          new Date(dec25LateNight)
+        )
+      ).toBe(false);
+
+      const res = await startTimerForTask(dec18Task, {
+        minutes: 60,
+        autoCompleteTask: true,
+        timezone: 'Asia/Kolkata',
+      });
+
+      expect(res.movedToToday).toBe(true);
+      expect(res.previousScheduledDate).toBe('2026-12-18');
+      expect(res.targetScheduledDate).toBe('2026-12-25');
+
+      const updated = await db.tasks.get(dec18Task.id);
+      expect(updated?.scheduledDate).toBe('2026-12-25');
+      expect(updated?.status).toBe('in_progress');
+      expect(updated?.originalDate).toBe('2026-12-18');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps completed tasks completed by default when running an extra timer and logs extra study minutes', async () => {
+    await taskRepository.setTaskStatus('rm-day-001-dsa', 'completed');
+    const completedTask = await db.tasks.get('rm-day-001-dsa');
+    expect(completedTask?.status).toBe('completed');
+    if (!completedTask) return;
+
+    const startRes = await startTimerForTask(completedTask, {
+      minutes: 30,
+      autoCompleteTask: true,
+      reopenCompletedTask: false,
+      timezone: 'Asia/Kolkata',
+    });
+
+    expect(startRes.keptCompleted).toBe(true);
+    expect(startRes.movedToToday).toBe(false);
+    expect((await db.tasks.get('rm-day-001-dsa'))?.status).toBe('completed');
+
+    // Simulate 10m extra practice and stopAndSave — must NOT be discarded by post-completion guard
+    useTimerStore.setState((s) => ({
+      timer: {
+        ...s.timer,
+        startedAtMs: Date.now() - 10 * 60_000,
+      },
+    }));
+    const saved = await useTimerStore.getState().stopAndSave();
+    expect(saved?.durationMinutes).toBe(10);
+    expect((await db.tasks.get('rm-day-001-dsa'))?.status).toBe('completed');
+    expect((await db.tasks.get('rm-day-001-dsa'))?.actualMinutes).toBe(10);
   });
 });

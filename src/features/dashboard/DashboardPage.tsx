@@ -519,6 +519,14 @@ export function DashboardPage() {
                 </div>
               ))
             )}
+            {overdueTasks.length > 5 && (
+              <Link
+                to="/today"
+                className="block pt-1 text-center text-xs font-medium text-accent hover:underline"
+              >
+                View all {overdueTasks.length} overdue tasks in Daily Planner &rarr;
+              </Link>
+            )}
           </CardContent>
         </Card>
 

@@ -18,6 +18,7 @@ import {
 import { STUDY_CATEGORIES } from '@/constants';
 import { useSettings, useStudySessions, useTasks } from '@/hooks/useAppData';
 import { taskRepository, timerRepository } from '@/repositories';
+import { shouldAutoMoveTaskToTodayOnStart } from '@/services/taskTimerService';
 import { gistSyncService, loadGistConfig } from '@/services/gistSyncService';
 import { settingsService } from '@/services/settingsService';
 import { useAppStore } from '@/stores/appStore';
@@ -112,8 +113,7 @@ export function StudyTimerPage() {
     () =>
       tasks
         .filter((t) => t.status !== 'completed')
-        .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate))
-        .slice(0, 60),
+        .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate)),
     [tasks]
   );
 
@@ -163,6 +163,27 @@ export function StudyTimerPage() {
       mode,
       targetMs: mins !== null ? mins * 60_000 : null,
     });
+  };
+
+  const handleStartSession = async () => {
+    if (timer.taskId && timer.mode !== 'short_break' && timer.mode !== 'long_break') {
+      const linked = tasks.find((t) => t.id === timer.taskId);
+      if (linked && linked.status !== 'completed') {
+        const shouldMove = shouldAutoMoveTaskToTodayOnStart(linked, settings.timezone);
+        await taskRepository.updateTask(linked.id, {
+          status: 'in_progress',
+          ...(shouldMove ? { scheduledDate: today } : {}),
+        });
+        if (shouldMove) {
+          addToast({
+            title: 'Moved overdue task to Today',
+            description: `${linked.title} (${formatDateDisplay(linked.scheduledDate, settings.dateFormat)} -> ${formatDateDisplay(today, settings.dateFormat)})`,
+            variant: 'success',
+          });
+        }
+      }
+    }
+    await start();
   };
 
   const handleStopAndSave = async () => {
@@ -378,7 +399,7 @@ export function StudyTimerPage() {
             {/* Controls */}
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               {timer.status === 'idle' && (
-                <Button size="lg" onClick={start}>
+                <Button size="lg" onClick={() => void handleStartSession()}>
                   <Play className="h-4 w-4" />
                   <span>Start Session</span>
                 </Button>

@@ -459,10 +459,18 @@ export function RoadmapPage() {
               size="icon"
               variant="ghost"
               onClick={() => handleLaunchTimer(t)}
-              title="Start study timer for this task"
+              title={
+                t.status === 'completed'
+                  ? 'Task completed — click to view warning / start extra session'
+                  : 'Start study timer for this task'
+              }
               aria-label="Start timer"
             >
-              <Play className="h-3.5 w-3.5 text-accent" />
+              <Play
+                className={`h-3.5 w-3.5 ${
+                  t.status === 'completed' ? 'text-amber-400' : 'text-accent'
+                }`}
+              />
             </Button>
             <Button
               size="icon"

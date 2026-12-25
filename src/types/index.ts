@@ -277,6 +277,7 @@ export interface ActiveTimerState {
   notes: string;
   sessionToken: string | null; // prevents duplicate saving
   autoCompleteTask?: boolean;
+  allowPostCompletion?: boolean; // deliberate extra revision/practice session started after warning on a completed task
   updatedAt?: string; // ISO timestamp for newest-wins cross-device sync merge
 }
 

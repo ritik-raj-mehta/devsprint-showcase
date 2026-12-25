@@ -218,7 +218,15 @@ export function DailyPlannerPage() {
   );
 
   const overdueTasks = useMemo(
-    () => tasks.filter((t) => isTaskBacklogOverdue(t, backlogCutoffDate)),
+    () =>
+      tasks
+        .filter((t) => isTaskBacklogOverdue(t, backlogCutoffDate))
+        .sort(
+          (a, b) =>
+            a.scheduledDate.localeCompare(b.scheduledDate) ||
+            Number(a.isCustom) - Number(b.isCustom) ||
+            a.title.localeCompare(b.title)
+        ),
     [tasks, backlogCutoffDate]
   );
 
@@ -646,10 +654,18 @@ export function DailyPlannerPage() {
                             size="icon"
                             variant="ghost"
                             onClick={() => handleLaunchTimer(task)}
-                            title="Start study timer for this task"
+                            title={
+                              task.status === 'completed'
+                                ? 'Task completed — click to view warning / start extra session'
+                                : 'Start study timer for this task'
+                            }
                             aria-label="Start timer"
                           >
-                            <Play className="h-3.5 w-3.5 text-accent" />
+                            <Play
+                              className={`h-3.5 w-3.5 ${
+                                task.status === 'completed' ? 'text-amber-400' : 'text-accent'
+                              }`}
+                            />
                           </Button>
                           <Button
                             size="icon"
@@ -725,41 +741,65 @@ export function DailyPlannerPage() {
             </Card>
           )}
 
-          {/* Overdue Queue */}
+          {/* Overdue Queue — shows ALL pending/in-progress/postponed past tasks without truncation */}
           {overdueTasks.length > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-red-400">
                   <AlertTriangle className="h-4 w-4" />
-                  Overdue Tasks ({overdueTasks.length})
+                  Overdue Pending Tasks ({overdueTasks.length})
                 </CardTitle>
+                <span className="text-[11px] text-text-muted">
+                  All {overdueTasks.length} shown · Play starts timer on Today
+                </span>
               </CardHeader>
               <CardContent className="space-y-2">
-                {overdueTasks.slice(0, 6).map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-bg p-2.5 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-medium text-text-primary truncate">{t.title}</p>
-                      <p className="text-text-muted">
-                        Scheduled {formatDateDisplay(t.scheduledDate, settings.dateFormat)}
-                      </p>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        taskRepository.updateTask(t.id, {
-                          scheduledDate: selectedDate,
-                          status: 'pending',
-                        })
-                      }
+                {overdueTasks.map((t) => {
+                  const badge = STATUS_BADGE[t.status];
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-lg border border-border bg-bg p-2.5 text-xs"
                     >
-                      Pull Here
-                    </Button>
-                  </div>
-                ))}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="accent">{t.category}</Badge>
+                          <Badge variant={badge.variant}>{badge.label}</Badge>
+                        </div>
+                        <p className="font-medium text-text-primary">{t.title}</p>
+                        <p className="text-text-muted tabular-nums">
+                          Scheduled {formatDateDisplay(t.scheduledDate, settings.dateFormat)} · Est{' '}
+                          {t.estimatedMinutes}m
+                          {t.actualMinutes > 0 ? ` · Actual ${t.actualMinutes}m` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleLaunchTimer(t)}
+                          title="Start study timer and bring task to Today"
+                          aria-label={`Start timer for ${t.title}`}
+                        >
+                          <Play className="h-3 w-3 text-accent" />
+                          <span>Play</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            taskRepository.updateTask(t.id, {
+                              scheduledDate: selectedDate,
+                              status: 'pending',
+                            })
+                          }
+                        >
+                          Pull Here
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
               </CardContent>
             </Card>
           )}

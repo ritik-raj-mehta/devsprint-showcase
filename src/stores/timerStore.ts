@@ -101,7 +101,10 @@ interface TimerStoreState {
   setCustomMinutes: (mins: number) => void;
   configure: (
     patch: Partial<
-      Pick<ActiveTimerState, 'mode' | 'category' | 'taskId' | 'notes' | 'targetMs' | 'autoCompleteTask'>
+      Pick<
+        ActiveTimerState,
+        'mode' | 'category' | 'taskId' | 'notes' | 'targetMs' | 'autoCompleteTask' | 'allowPostCompletion'
+      >
     >
   ) => Promise<void>;
   start: () => Promise<void>;
@@ -127,6 +130,7 @@ const DEFAULT_TIMER: ActiveTimerState = {
   notes: '',
   sessionToken: null,
   autoCompleteTask: false,
+  allowPostCompletion: false,
 };
 
 export const useTimerStore = create<TimerStoreState>((set, get) => ({
@@ -219,6 +223,7 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       accumulatedMs: 0,
       sessionToken: null,
       autoCompleteTask: false,
+      allowPostCompletion: false,
       updatedAt: new Date().toISOString(),
     };
     await db.activeTimer.put(next);
@@ -241,6 +246,7 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
       accumulatedMs: 0,
       sessionToken: null,
       autoCompleteTask: false,
+      allowPostCompletion: false,
       updatedAt: new Date().toISOString(),
     };
     set({ timer: resetTimer, completionTriggeredToken: null });
@@ -263,8 +269,9 @@ export const useTimerStore = create<TimerStoreState>((set, get) => ({
     }
 
     // If the linked task was already marked completed earlier (e.g. from another screen or phone before sleep),
-    // never count sleep hours after that completion timestamp.
-    if (linkedTask?.status === 'completed' && linkedTask.completedAt) {
+    // never count sleep hours after that completion timestamp — unless the user explicitly confirmed an extra
+    // practice session on a completed task.
+    if (!current.allowPostCompletion && linkedTask?.status === 'completed' && linkedTask.completedAt) {
       const taskCompletedMs = new Date(linkedTask.completedAt).getTime();
       if (!Number.isNaN(taskCompletedMs)) {
         if (
